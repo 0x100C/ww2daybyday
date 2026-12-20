@@ -1046,6 +1046,28 @@ def build(log_path, states_path, out_dir):
             groups.append(Group(0, t_lo, t_hi, idx[o2], np.full(idx.size, new, np.uint8), frac[o2], "advance"))
             adv_rec.append((idx[o2], new, t_lo + (t_hi - t_lo) * frac[o2] / 255.0))
             ctl[y0:y1, x0:x1][sel] = new
+    # ---- ownership: the borders drawn at peace conferences (v0.3 logs), and annexations (any log)
+    own_cur = {sid: tag for sid, tag in owner_of.items()}
+    own_ch = [(c[0], c[1], c[2]) for c in camp.get("owner_changes", [])]
+    if not own_ch:                                     # older logs: an annexed country's states all go to the annexer
+        for e in sorted(camp["events"], key=lambda e: e["t"]):
+            if e["kind"] == "ANNEX" and len(e["tags"]) >= 2:
+                for sid, tag in list(own_cur.items()):
+                    if tag == e["tags"][1]:
+                        own_ch.append((e["t"], sid, e["tags"][0])); own_cur[sid] = e["tags"][0]
+    by_t = {}
+    for t, sid, tag in own_ch:
+        if tag in uid and cells_of(int(sid)).size:
+            by_t.setdefault(T(t), []).append((sid, uid[tag]))
+    n_own = 0
+    for t, items in sorted(by_t.items()):
+        idx = np.concatenate([cells_of(int(sid)) for sid, _ in items]).astype(np.int64)
+        own = np.concatenate([np.full(cells_of(int(sid)).size, u, np.uint8) for sid, u in items])
+        o2 = np.argsort(idx)
+        groups.append(Group(1, t, t + 0.25, idx[o2], own[o2], np.zeros(idx.size, np.uint8), "owner"))
+        n_own += len(items)
+    if n_own:
+        print(f"borders: {n_own} state ownership changes (peace deals, annexations) on {len(by_t)} dates")
     n_ev = len(groups)
     t_end = T(max([e["t"] for e in camp["events"]] + [sn["t"] for sn in snaps] + [r["t"] for r in camp["divisions"]] + [0.0]))
     os.makedirs(out_dir, exist_ok=True)

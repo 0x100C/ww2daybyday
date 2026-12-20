@@ -1,4 +1,6 @@
-# WW2 Day by Day - campaign logger v0.2 (core)
+# WW2 Day by Day - campaign logger v0.3 (core)
+# v0.3: also logs every state's owner after a peace conference, annexation, puppeting, liberation,
+# release or civil war, and monthly, so the replay redraws the borders you drew at the peace table.
 #
 # Writes one line per event to Documents/Paradox Interactive/Hearts of Iron IV/logs/game.log
 #   WW2DBD|<game date YYYY.MM.DD.HH>|<KIND>|field|field...
@@ -50,6 +52,7 @@ on_actions = {
 				limit = { is_ai = no }
 				every_state = {
 					controller = { log = "WW2DBD|[GetDate]|STATE_CONTROL|[PREV.GetID]|[THIS.GetTag]" }
+					owner = { log = "WW2DBD|[GetDate]|STATE_OWNER|[PREV.GetID]|[THIS.GetTag]" }
 				}
 			}
 		}
@@ -93,28 +96,28 @@ on_actions = {
 		effect = { log = "WW2DBD|[GetDate]|PEACE_START|[ROOT.GetTag]|[FROM.GetTag]" }
 	}
 	on_peaceconference_ended = {
-		effect = { log = "WW2DBD|[GetDate]|PEACE_END|[ROOT.GetTag]|[FROM.GetTag]" }
+		effect = { log = "WW2DBD|[GetDate]|PEACE_END|[ROOT.GetTag]|[FROM.GetTag]" every_state = { owner = { log = "WW2DBD|[GetDate]|STATE_OWNER|[PREV.GetID]|[THIS.GetTag]" } } }
 	}
 	on_peace = {                   # THIS no longer at war
 		effect = { log = "WW2DBD|[GetDate]|PEACE|[THIS.GetTag]" }
 	}
 	on_annex = {                   # ROOT winner, FROM annexed
-		effect = { log = "WW2DBD|[GetDate]|ANNEX|[ROOT.GetTag]|[FROM.GetTag]" }
+		effect = { log = "WW2DBD|[GetDate]|ANNEX|[ROOT.GetTag]|[FROM.GetTag]" every_state = { owner = { log = "WW2DBD|[GetDate]|STATE_OWNER|[PREV.GetID]|[THIS.GetTag]" } } }
 	}
 	on_puppet = {                  # ROOT puppeted, FROM overlord
-		effect = { log = "WW2DBD|[GetDate]|PUPPET|[ROOT.GetTag]|[FROM.GetTag]" }
+		effect = { log = "WW2DBD|[GetDate]|PUPPET|[ROOT.GetTag]|[FROM.GetTag]" every_state = { owner = { log = "WW2DBD|[GetDate]|STATE_OWNER|[PREV.GetID]|[THIS.GetTag]" } } }
 	}
 	on_liberate = {
-		effect = { log = "WW2DBD|[GetDate]|LIBERATE|[ROOT.GetTag]|[FROM.GetTag]" }
+		effect = { log = "WW2DBD|[GetDate]|LIBERATE|[ROOT.GetTag]|[FROM.GetTag]" every_state = { owner = { log = "WW2DBD|[GetDate]|STATE_OWNER|[PREV.GetID]|[THIS.GetTag]" } } }
 	}
 	on_release_as_free = {
-		effect = { log = "WW2DBD|[GetDate]|RELEASE|[ROOT.GetTag]|[FROM.GetTag]" }
+		effect = { log = "WW2DBD|[GetDate]|RELEASE|[ROOT.GetTag]|[FROM.GetTag]" every_state = { owner = { log = "WW2DBD|[GetDate]|STATE_OWNER|[PREV.GetID]|[THIS.GetTag]" } } }
 	}
 	on_civil_war_end = {
-		effect = { log = "WW2DBD|[GetDate]|CIVIL_WAR_END|[ROOT.GetTag]|[FROM.GetTag]" }
+		effect = { log = "WW2DBD|[GetDate]|CIVIL_WAR_END|[ROOT.GetTag]|[FROM.GetTag]" every_state = { owner = { log = "WW2DBD|[GetDate]|STATE_OWNER|[PREV.GetID]|[THIS.GetTag]" } } }
 	}
 	on_subject_annexed = {         # ROOT subject, FROM overlord
-		effect = { log = "WW2DBD|[GetDate]|SUBJECT_ANNEXED|[ROOT.GetTag]|[FROM.GetTag]" }
+		effect = { log = "WW2DBD|[GetDate]|SUBJECT_ANNEXED|[ROOT.GetTag]|[FROM.GetTag]" every_state = { owner = { log = "WW2DBD|[GetDate]|STATE_OWNER|[PREV.GetID]|[THIS.GetTag]" } } }
 	}
 	on_government_exiled = {
 		effect = { log = "WW2DBD|[GetDate]|GOV_EXILED|[ROOT.GetTag]|[FROM.GetTag]" }

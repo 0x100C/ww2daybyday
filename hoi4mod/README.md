@@ -28,6 +28,16 @@ Every province not listed that day belongs to its state's controller, so each da
 
 It adds a few hundred log lines a day during big wars. If the game feels slower, delete `ww2dbd_logger_provinces.txt` from the mod folder; the rest of the logger works without it. Start a new game with v0.3 enabled to get province fronts for the whole campaign; older logs still replay as before, with state-level guessing.
 
+## New in v0.3: the borders you draw at the peace table
+
+When a country capitulates and the peace conference hands out its states (or you annex, puppet, liberate or release a country), the core file now logs every state's owner right after it, and once a month as a catch-all:
+
+| Kind | When | Fields |
+|---|---|---|
+| `STATE_OWNER` | After every peace conference, annexation, puppeting, liberation, release, civil war end; monthly | state id, owner tag |
+
+The replay redraws the country borders on that date, so the map after the peace deal shows the borders you drew. HOI4's peace conference hands out whole states, so this is exact. Older logs only get annexations (everything the annexed country owned goes to the annexer); peace-conference borders need a log from v0.3. The colours already followed who held the ground, so this mostly changes the border lines and who counts as the owner.
+
 ## What v0.2 records
 
 Each line in `logs/game.log` has the form `WW2DBD|<date>|<KIND>|...`. The mod is split into two files so a mistake in the new logging cannot stop the proven part:

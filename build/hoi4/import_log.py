@@ -82,6 +82,15 @@ EVENT_TEXT = {
 }
 
 
+def _owner_changes(rows):
+    cur, out = {}, []
+    for t, sid, tag in sorted(rows, key=lambda r: r[0]):
+        if sid in cur and cur[sid] != tag:
+            out.append([t, sid, tag])
+        cur[sid] = tag
+    return out
+
+
 def load(src):
     """Parse a game.log into a campaign dict (see module docstring)."""
     rows = []
@@ -109,6 +118,7 @@ def load(src):
     div_rows = {}
     casualties, leaders, capitals, fac_leaders, allies = defaultdict(list), [], {}, {}, {}
     owners, capital_names = {}, {}
+    owner_rows = []
     probe = Counter()
     prov_days, prov_x = set(), defaultdict(dict)       # v0.3: daily province control on fronts
     probe_samples = []
@@ -137,6 +147,7 @@ def load(src):
                 pass
         elif kind == "STATE_OWNER" and len(pos) >= 2:
             owners.setdefault(pos[0], pos[1])               # owner at the first record
+            owner_rows.append((t, pos[0], pos[1]))           # v0.3: also after peace deals and monthly
         elif kind == "FACTION_LEADER" and pos:
             fac_leaders.setdefault(t, []).append(pos[0])
         elif kind == "ALLY" and len(pos) >= 2:
@@ -181,6 +192,8 @@ def load(src):
         "capitals": capitals,
         "capital_names": capital_names,
         "owners": owners,
+        # owner changes after the start (peace conferences, annexations, releases): [t, state, new owner]
+        "owner_changes": _owner_changes(owner_rows),
         "factions": [{"t": t, "leaders": fac_leaders.get(t, []), "allies": a} for t, a in sorted(allies.items())],
         "probe": {"counts": dict(probe), "samples": probe_samples},
         # one entry per logged day (v0.3 mod): provinces held by someone other than their state's controller
