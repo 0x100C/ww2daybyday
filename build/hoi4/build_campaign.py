@@ -518,6 +518,41 @@ def snap_to_borders(cs, start_tag, land, hist_units):
     return out, n_fix
 
 
+def clean_fragments(cs, land, min_cells=400):
+    """Fold small stray pieces of a state (left by edge smoothing and border snapping) into the state around
+    them. Each piece of a state's land smaller than min_cells (~800 km2) that touches another state's land is
+    a fragment; islands (touching no other state's land) and the main body are kept. Without this every stray
+    piece turns into a tiny outlined enclave as soon as the two states are held by enemies."""
+    from scipy import ndimage
+    bad = np.zeros(cs.shape, bool)
+    objs = ndimage.find_objects(cs)
+    for k, sl in enumerate(objs):
+        if sl is None:
+            continue
+        sid = k + 1
+        y0, y1 = max(0, sl[0].start - 1), min(cs.shape[0], sl[0].stop + 1)
+        x0, x1 = max(0, sl[1].start - 1), min(cs.shape[1], sl[1].stop + 1)
+        sub = cs[y0:y1, x0:x1]
+        m = sub == sid
+        lab, n = ndimage.label(m, np.ones((3, 3)))
+        if n < 2:
+            continue
+        sizes = np.bincount(lab.ravel())[1:]
+        main = int(sizes.argmax()) + 1
+        other_land = land[y0:y1, x0:x1] & (sub != sid) & (sub > 0)
+        for c in range(1, n + 1):
+            if c == main or sizes[c - 1] >= min_cells:
+                continue
+            cm = lab == c
+            if (ndimage.binary_dilation(cm, np.ones((3, 3))) & other_land).any():
+                bad[y0:y1, x0:x1] |= cm
+    if bad.any():
+        iy, ix = ndimage.distance_transform_edt(bad | (cs == 0), return_distances=False, return_indices=True)
+        cs = cs.copy()
+        cs[bad] = cs[iy[bad], ix[bad]]
+    return cs, int(bad.sum())
+
+
 def build(log_path, states_path, out_dir):
     from datetime import datetime
     progress(2, "Reading the log")
@@ -615,7 +650,11 @@ def build(log_path, states_path, out_dir):
     for wa, wb, w0, _w1 in wars:
         for tg in (wa, wb):
             first_war[tg] = min(first_war.get(tg, 1e9), w0)
-    for i, (tg, tw) in enumerate(sorted(first_war.items(), key=lambda kv: kv[1])):
+    enemies = {}
+    for wa, wb, _w0, _w1 in wars:
+        enemies.setdefault(wa, set()).add(wb); enemies.setdefault(wb, set()).add(wa)
+    used = {m: 0 for m in MINOR}
+    for tg, tw in sorted(first_war.items(), key=lambda kv: kv[1]):
         if tg not in fac:
             continue
         d_iso = iso(day0, tw)
@@ -624,7 +663,13 @@ def build(log_path, states_path, out_dir):
             if dt <= d_iso:
                 cls = c
         if cls == "neutral":
-            fac[tg] = sorted([e for e in fac[tg] if e[0] != d_iso] + [(d_iso, MINOR[i % 4])])
+            # never the colour of a country it fights: two enemies sharing a colour turn their front into
+            # white scribbles across one block of colour (both sides of a civil war, three-way wars)
+            taken = {c for e in enemies.get(tg, ()) for _d, c in fac.get(e, [])}
+            free = [m for m in MINOR if m not in taken] or MINOR
+            pick = min(free, key=lambda m: (used[m], MINOR.index(m)))
+            used[pick] += 1
+            fac[tg] = sorted([e for e in fac[tg] if e[0] != d_iso] + [(d_iso, pick)])
     for tg in fac:
         if "Vichy" in camp["countries"].get(tg, {}).get("name", "") and fac[tg]:
             fac[tg] = [(fac[tg][0][0], "vichy")] + [e for e in fac[tg][1:] if e[1] != "neutral"]
@@ -638,8 +683,9 @@ def build(log_path, states_path, out_dir):
     for sid, tag in owner_of.items():
         lut_cty[int(sid)] = uid.get(tag, 0)
     cs, n_snap = snap_to_borders(cs, lut_ctl, land, assets()["hist"])
+    cs, n_frag = clean_fragments(cs, land)
     csf = cs.ravel()
-    print(f"borders: {n_snap} cells re-assigned to follow the real 1939 country borders")
+    print(f"borders: {n_snap} cells re-assigned to follow the real 1939 country borders, {n_frag} stray fragment cells folded in")
     base_ctl = lut_ctl[cs]; base_cty = lut_cty[cs]
     base_cty = np.where(base_cty == 0, base_ctl, base_cty).astype(np.uint8)
 
@@ -811,6 +857,14 @@ def build(log_path, states_path, out_dir):
                         if spear.sum() >= 30:
                             u = np.where(spear, 0.5 * u, 0.5 + 0.5 * u)
                 arrival[sm] = ts + (tk[k] - ts) * u
+            if cm.sum() > 50:
+                # smooth the moving edge (no salt-and-pepper specks), but never later than the recorded capture
+                _, (fy, fx) = ndimage.distance_transform_edt(~cm, return_indices=True)
+                sm_ = ndimage.gaussian_filter(arrival[fy, fx], 1.2)
+                arrival[cm] = sm_[cm]
+                for k in members:
+                    s_ = smask[k] & cm
+                    arrival[s_] = np.minimum(arrival[s_], tk[k])
             sel = cm.copy()
             if corridor_path is not None and len(corridor_path) > 1:
                 n_p = len(corridor_path)
