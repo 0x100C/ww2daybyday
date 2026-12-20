@@ -18,6 +18,7 @@ and writes a campaign file (default data/hoi4_campaign.json) with:
   leaders     weekly per general: units, in combat, offensive/defensive, types, battle plans
   factions    monthly alliance pairs and faction leaders; capitals per country
   probe       what the division-scope probe could print (guides logger v0.2)
+  provinces   daily (v0.3 mod): provinces on active fronts held by someone other than their state's controller
 
 Dates are converted to days since the first logged date, like the
 historical timeline. Placing states on the map needs the HOI4 map files
@@ -109,6 +110,7 @@ def load(src):
     casualties, leaders, capitals, fac_leaders, allies = defaultdict(list), [], {}, {}, {}
     owners, capital_names = {}, {}
     probe = Counter()
+    prov_days, prov_x = set(), defaultdict(dict)       # v0.3: daily province control on fronts
     probe_samples = []
     for d, kind, f in rows:
         t = T(d)
@@ -141,6 +143,11 @@ def load(src):
             allies.setdefault(t, {}).setdefault(pos[0], []).append(pos[1])
         elif kind == "STATE_CONTROL" and len(pos) >= 2:
             snapshots[t][pos[0]] = pos[1]
+        elif kind == "PROVDAY":
+            prov_days.add(t)
+        elif kind == "PROV" and len(pos) >= 2:
+            # province not held by its state's controller, and who holds it (logged daily for states at war)
+            prov_x[t][pos[0]] = pos[1]
         elif kind == "CONTROL" and len(pos) >= 3:
             control.append([t, pos[0], pos[1], pos[2]])
         elif kind == "STATS" and pos:
@@ -176,6 +183,8 @@ def load(src):
         "owners": owners,
         "factions": [{"t": t, "leaders": fac_leaders.get(t, []), "allies": a} for t, a in sorted(allies.items())],
         "probe": {"counts": dict(probe), "samples": probe_samples},
+        # one entry per logged day (v0.3 mod): provinces held by someone other than their state's controller
+        "provinces": [{"t": t, "x": prov_x.get(t, {})} for t in sorted(prov_days | set(prov_x))],
     }
     camp["_rows"] = len(rows)
     camp["_probe_counts"] = probe

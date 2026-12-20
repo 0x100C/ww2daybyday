@@ -135,7 +135,7 @@ def px_to_lonlat(cal, x, y):
     return cal["lon"][0] * x + cal["lon"][1], float(inv_merc(cal["mlat"][0] * y + cal["mlat"][1]))
 
 
-def smooth_states(arr, scale, hx, hy, sigma=1.2, floor=0.35):
+def smooth_states(arr, scale, hx, hy, sigma=1.2, floor=0.35, warp_amp=1.0):
     """Round the 4x4-pixel stair steps of the state grid. Each state's indicator is blurred and every
     map cell takes the state with the strongest blurred value (so borders between states stay shared
     and gap-free, and coasts barely move). Cells no state reaches are left 0 and filled afterwards."""
@@ -151,7 +151,7 @@ def smooth_states(arr, scale, hx, hy, sigma=1.2, floor=0.35):
         f = ndimage.gaussian_filter(rng.standard_normal((h // step + 3, w // step + 3)).astype(np.float32), sg)
         return f / (np.percentile(np.abs(f), 99) + 1e-6), step
     warps = [field(10, 1.3), field(3, 0.9), field(1, 0.8)]                       # ~35 km wobble and ~12 km ruggedness (HOI4 grid cells)
-    amps = [2.5, 2.1, 0.8]
+    amps = [a * warp_amp for a in (2.5, 2.1, 0.8)]
     def warp(gy, gx):
         dy = np.zeros_like(gy); dx = np.zeros_like(gx)
         for (f, st), a in zip(warps, amps):
@@ -164,14 +164,16 @@ def smooth_states(arr, scale, hx, hy, sigma=1.2, floor=0.35):
         sid = k + 1
         y0, y1 = max(0, sl[0].start - 5), min(h, sl[0].stop + 5)
         x0, x1 = max(0, sl[1].start - 5), min(w, sl[1].stop + 5)
-        sm = ndimage.gaussian_filter((arr[y0:y1, x0:x1] == sid).astype(np.float32), sigma, mode="constant")
         rows = np.nonzero((gyf >= y0) & (gyf <= y1 - 1))[0]
         cols = np.nonzero((gxf >= x0) & (gxf <= x1 - 1))[0]
-        if rows.size == 0 or cols.size == 0:
+        if rows.size == 0 or cols.size == 0:                    # outside the map's area
             continue
+        sm = ndimage.gaussian_filter((arr[y0:y1, x0:x1] == sid).astype(np.float32), sigma, mode="constant")
         r0, r1, c0, c1 = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
-        yy, xx = np.meshgrid(gyf[r0:r1] - y0, gxf[c0:c1] - x0, indexing="ij")
-        v = ndimage.map_coordinates(sm, [yy, xx], order=1, mode="nearest")
+        yy, xx = np.meshgrid(gyf[r0:r1], gxf[c0:c1], indexing="ij")
+        if warp_amp > 0:                                         # the same warp for every id, so borders stay shared
+            yy, xx = warp(yy, xx)
+        v = ndimage.map_coordinates(sm, [yy - y0, xx - x0], order=1, mode="nearest")
         sub = best[r0:r1, c0:c1]
         m = v > sub
         best[r0:r1, c0:c1] = np.where(m, v, sub)
@@ -213,6 +215,110 @@ def cell_states(st, cal, land):
         idx = ndimage.distance_transform_edt(out == 0, return_distances=False, return_indices=True)
         out = np.where(hole, out[idx[0], idx[1]], out)
     return np.where(land, out, 0).astype(np.uint16)
+
+
+def cell_provinces(st, cal, land):
+    """Province id of every map cell (v0.3 states file: a grid of province ids, one per 2x2 HOI4 pixels).
+    Province borders are HOI4's own, so they get only a light wobble."""
+    import zlib
+    H, W = land.shape
+    xs = geo.MX0 + (np.arange(W) + 0.5) / W * (geo.MX1 - geo.MX0)
+    ys = geo.MY0 + (np.arange(H) + 0.5) / H * (geo.MY1 - geo.MY0)
+    lon = xs * 360 - 180
+    lat = np.degrees(np.arctan(np.sinh(np.pi * (1 - 2 * ys))))
+    hx = (lon - cal["lon"][1]) / cal["lon"][0]
+    hy = (merc(lat) - cal["mlat"][1]) / cal["mlat"][0]
+    p = st["provinces"]
+    arr = np.frombuffer(zlib.decompress(base64.b64decode(p["data"])), dtype="<u2").reshape(p["h"], p["w"]).astype(np.int32)
+    out = smooth_states(arr, p["scale"], hx, hy, sigma=0.9, warp_amp=0.6)
+    hole = land & (out == 0)
+    if hole.any() and (out > 0).any():
+        idx = ndimage.distance_transform_edt(out == 0, return_distances=False, return_indices=True)
+        out = np.where(hole, out[idx[0], idx[1]], out)
+    return np.where(land, out, 0).astype(np.uint16)
+
+
+def province_advances(cp, pst, base_ctl, first, changes, prov_days, uid, Wd):
+    """v0.3 logs: territory from the real province-by-province control. For each logged day the controller of
+    every province is its state's controller, except the provinces the log lists with another holder. Every
+    province that changed hands since the previous day is taken during that day, sweeping outward from the
+    ground its new holder already held. Returns (groups, adv_rec)."""
+    from scipy.spatial import cKDTree
+    cpf = cp.ravel()
+    order = np.argsort(cpf, kind="stable")
+    bounds = np.searchsorted(cpf[order], np.arange(65537))
+    present = np.unique(cpf[cpf > 0])
+    pos_of = np.full(65536, -1, np.int64); pos_of[present] = np.arange(present.size)
+    cnt = np.bincount(cpf, minlength=65536).astype(np.float64)
+    ys_all, xs_all = np.divmod(order, Wd)
+    cy = np.bincount(cpf[order], weights=ys_all, minlength=65536) / np.maximum(cnt, 1)
+    cx = np.bincount(cpf[order], weights=xs_all, minlength=65536) / np.maximum(cnt, 1)
+    state_ctl = np.zeros(65536, np.uint8)
+    for sid, tag in first.items():
+        state_ctl[int(sid)] = uid.get(tag, 0)
+    truth = state_ctl[pst[present]].copy()
+    first_day = prov_days[0]["t"]
+    samples = {}
+    for c in changes:                                  # before the province log starts: state flips only
+        if c[0] < first_day:
+            samples.setdefault(c[0], {})
+    for d in prov_days:
+        samples.setdefault(d["t"], {}).update(d["x"])
+    last_day = prov_days[-1]["t"]
+    for c in changes:                                  # after it stops: state flips again
+        if c[0] > last_day:
+            samples.setdefault(c[0], {})
+    ctl = base_ctl.copy(); flat = ctl.ravel()
+    H, W = ctl.shape
+    groups, adv_rec = [], []
+    ci, t_prev = 0, 0.0
+    chs = sorted(changes, key=lambda c: c[0])
+    for t in sorted(samples):
+        while ci < len(chs) and chs[ci][0] <= t + 1e-6:
+            state_ctl[int(chs[ci][1])] = uid.get(chs[ci][2], 0); ci += 1
+        new = state_ctl[pst[present]].copy()
+        for pid, tag in samples[t].items():
+            k = pos_of[int(pid)] if pid.isdigit() and int(pid) < 65536 else -1
+            if k >= 0 and tag in uid:
+                new[k] = uid[tag]
+        ch = np.nonzero((new != truth) & (new > 0))[0]
+        if ch.size:
+            L = float(np.clip(t - t_prev, 0.05, 1.0))
+            idx_all, own_all, u_all = [], [], []
+            pids, owners = present[ch], new[ch]
+            for o in np.unique(owners):
+                po = pids[owners == o]
+                pts = np.stack([cy[po], cx[po]], 1)
+                # provinces taken by one country on one day, close together, are one push
+                lab = np.arange(len(po))
+                for a, b in cKDTree(pts).query_pairs(120):
+                    la, lb = lab[a], lab[b]
+                    if la != lb:
+                        lab[lab == lb] = la
+                for c in np.unique(lab):
+                    cells = np.concatenate([order[bounds[p]:bounds[p + 1]] for p in po[lab == c]])
+                    yy, xx = np.divmod(cells, Wd)
+                    y0, y1 = max(0, yy.min() - 25), min(H, yy.max() + 26)
+                    x0, x1 = max(0, xx.min() - 25), min(W, xx.max() + 26)
+                    held = ctl[y0:y1, x0:x1] == o
+                    if held.any():
+                        dist = ndimage.distance_transform_edt(~held)[yy - y0, xx - x0]
+                        u = (dist - dist.min()) / max(dist.max() - dist.min(), 1e-6)
+                    else:                              # landing or airdrop: appears during the day
+                        u = np.full(cells.size, 0.5)
+                    idx_all.append(cells); own_all.append(np.full(cells.size, o, np.uint8)); u_all.append(u)
+            idx = np.concatenate(idx_all).astype(np.int64); own = np.concatenate(own_all); u = np.concatenate(u_all)
+            o2 = np.argsort(idx)
+            idx, own, u = idx[o2], own[o2], u[o2]
+            frac = np.clip(np.round(u * 255), 0, 255).astype(np.uint8)
+            groups.append(Group(0, t - L, t, idx, own, frac, "province"))
+            adv_rec.append((idx, own, (t - L) + L * frac / 255.0))
+            flat[idx] = own
+            truth = new
+        else:
+            truth = np.where(new > 0, new, truth)
+        t_prev = t
+    return groups, adv_rec
 
 
 def iso(day0, t):
@@ -288,7 +394,8 @@ def compute_fronts(forces, base_ctl, adv_rec, wars, uid, spos, Wd, H, T, tags, l
         for g, (idx, new, _arr) in enumerate(adv_rec):
             n_ = int(np.searchsorted(sorted_arr[g], t, "right"))
             if n_ > ptr[g]:
-                flat[idx[order_g[g][ptr[g]:n_]]] = new
+                sl_ = order_g[g][ptr[g]:n_]
+                flat[idx[sl_]] = new if np.isscalar(new) else new[sl_]
                 ptr[g] = n_
         d = ctl[DS // 2::DS, DS // 2::DS][:H4, :W4]
         # encirclements: a piece of a country at war that is entirely ringed by its enemies and cut off from its main body
@@ -475,13 +582,14 @@ def compute_fronts(forces, base_ctl, adv_rec, wars, uid, spos, Wd, H, T, tags, l
     return out, labels
 
 
-def snap_to_borders(cs, start_tag, land, hist_units):
+def snap_to_borders(cs, start_tag, land, hist_units, carry=None):
     """Sharpen country borders. HOI4 states are coarse; the historical map knows the real 1939 borders.
     Each historical unit is matched to the HOI4 country that mostly holds it, and any cell whose state
     belongs to a different country is handed to the nearest state of the matching country, so the
     border between two countries follows the real line while states keep their own shapes inside."""
     from scipy import ndimage
     out = cs.copy()
+    cout = None if carry is None else carry.copy()        # a finer id map (provinces) moved along with the states
     tag = start_tag[cs]                                           # country holding each cell's state at the start
     tgt = np.zeros(cs.shape, np.uint8)
     n_fix = 0
@@ -514,11 +622,13 @@ def snap_to_borders(cs, start_tag, land, hist_units):
         sub = out[y0:y1, x0:x1]
         t_ = todo[y0:y1, x0:x1]
         sub[t_] = cs[y0:y1, x0:x1][iy[t_], ix[t_]]
+        if cout is not None:
+            cout[y0:y1, x0:x1][t_] = carry[y0:y1, x0:x1][iy[t_], ix[t_]]
         n_fix += int(t_.sum())
-    return out, n_fix
+    return out, n_fix, cout
 
 
-def clean_fragments(cs, land, min_cells=400):
+def clean_fragments(cs, land, min_cells=400, carry=None):
     """Fold small stray pieces of a state (left by edge smoothing and border snapping) into the state around
     them. Each piece of a state's land smaller than min_cells (~800 km2) that touches another state's land is
     a fragment; islands (touching no other state's land) and the main body are kept. Without this every stray
@@ -550,7 +660,10 @@ def clean_fragments(cs, land, min_cells=400):
         iy, ix = ndimage.distance_transform_edt(bad | (cs == 0), return_distances=False, return_indices=True)
         cs = cs.copy()
         cs[bad] = cs[iy[bad], ix[bad]]
-    return cs, int(bad.sum())
+        if carry is not None:
+            carry = carry.copy()
+            carry[bad] = carry[iy[bad], ix[bad]]
+    return cs, int(bad.sum()), carry
 
 
 def build(log_path, states_path, out_dir):
@@ -563,7 +676,17 @@ def build(log_path, states_path, out_dir):
     cal = calibrate(st)
     land = assets()["land"]
     H, Wd = land.shape
-    cs = cell_states(st, cal, land)
+    cp = pst = None
+    if "provinces" in st:                                  # v0.3 states file: real province shapes
+        cp = cell_provinces(st, cal, land)
+        pst = np.zeros(65536, np.uint16)
+        for pid, sid in st["provinces"]["state"].items():
+            if int(pid) < 65536:
+                pst[int(pid)] = int(sid)
+        cs = pst[cp]
+        print("state shapes: from the province grid in the states file")
+    else:
+        cs = cell_states(st, cal, land)
     progress(16, "Matching country borders to the real map")
     csf = cs.ravel()
 
@@ -682,8 +805,11 @@ def build(log_path, states_path, out_dir):
         lut_ctl[int(sid)] = uid.get(tag, 0)
     for sid, tag in owner_of.items():
         lut_cty[int(sid)] = uid.get(tag, 0)
-    cs, n_snap = snap_to_borders(cs, lut_ctl, land, assets()["hist"])
-    cs, n_frag = clean_fragments(cs, land)
+    cs, n_snap, cp = snap_to_borders(cs, lut_ctl, land, assets()["hist"], carry=cp)
+    cs, n_frag, cp = clean_fragments(cs, land, carry=cp)
+    if cp is not None:
+        cp, n_pf, _ = clean_fragments(cp, land, min_cells=120)   # stray bits of provinces, too
+        cs = pst[cp]
     csf = cs.ravel()
     print(f"borders: {n_snap} cells re-assigned to follow the real 1939 country borders, {n_frag} stray fragment cells folded in")
     base_ctl = lut_ctl[cs]; base_cty = lut_cty[cs]
@@ -767,6 +893,14 @@ def build(log_path, states_path, out_dir):
         war_t0[(uid[wa], uid[wb])] = war_t0[(uid[wb], uid[wa])] = w0
     GAMMA = 3.0                                                   # >1 sharpens road/rail corridors into spearheads
     DEFAULT_SPAN, MIN_SPAN, MAX_SPAN_S = 8.0, 3.0, 20.0
+    prov_days = camp.get("provinces") or []
+    if prov_days and cp is not None:
+        progress(30, "Territory from the daily province log")
+        groups, adv_rec = province_advances(cp, pst, base_ctl, first, changes, prov_days, uid, Wd)
+        clusters = []
+        print(f"territory: real province control on {len(prov_days)} logged days")
+    elif prov_days:
+        print("territory: the log has province lines but the states file has no province grid - re-run extract_states.mjs")
     for ci, cl in enumerate(clusters):
         if ci % 10 == 0:
             progress(24 + 46 * ci / max(1, len(clusters)), f"Territory advances: {ci} of {len(clusters)}")
